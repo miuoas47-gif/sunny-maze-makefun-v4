@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sunny Maze — Race to the Flag!</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#fff7d6;color:#14213d;font-family:Verdana,Geneva,system-ui,sans-serif;text-align:center;padding:10px}
+  h1{font-size:clamp(28px,5vw,52px);letter-spacing:1px;color:#14213d}
+  h1 .sun{color:#f59e0b} h1 .flag{color:#16a34a}
+  #hud{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin:8px auto;font-weight:bold;font-size:clamp(15px,2.4vw,24px)}
+  .pill{background:#ffffff;border:3px solid #14213d;border-radius:999px;padding:5px 16px;box-shadow:3px 3px 0 #14213d}
+  #wrap{position:relative;width:min(98vw,1100px);margin:0 auto}
+  canvas{display:block;width:100%;height:auto;background:#fffdf0;border:5px solid #14213d;border-radius:14px;box-shadow:6px 6px 0 #f59e0b}
+  #banner{position:absolute;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;background:rgba(255,247,214,.88);border-radius:14px}
+  #banner h2{font-size:clamp(30px,6vw,64px)} #banner p{font-size:clamp(16px,3vw,26px);font-weight:bold}
+  button{font:inherit;font-weight:bold;cursor:pointer;background:#f59e0b;color:#14213d;border:3px solid #14213d;border-radius:12px;padding:10px 22px;box-shadow:3px 3px 0 #14213d}
+  button:active{transform:translate(2px,2px);box-shadow:1px 1px 0 #14213d}
+  #pad{display:grid;grid-template-columns:64px 64px 64px;gap:6px;justify-content:center;margin:12px auto 4px}
+  #pad button{height:56px;font-size:24px;padding:0;background:#ffffff}
+  #pad .blank{visibility:hidden}
+  #controls{font-size:clamp(14px,2.2vw,20px);font-weight:bold;margin-top:6px}
+  #msg{min-height:28px;font-size:clamp(15px,2.4vw,22px);font-weight:bold;color:#b45309}
+</style>
+</head>
+<body>
+<h1><span class="sun">☀ SUNNY MAZE</span> <span class="flag">⚑</span></h1>
+<div id="hud">
+  <span class="pill">⭐ Score <span id="score">0</span></span>
+  <span class="pill">🧩 Level <span id="level">1</span></span>
+  <span class="pill">💎 Gems <span id="gems">0/5</span></span>
+  <span class="pill">❤️ Lives <span id="lives">3</span></span>
+  <span class="pill">⏱ <span id="time">0</span>s</span>
+</div>
+<div id="wrap">
+  <canvas id="game" width="1050" height="700"></canvas>
+  <div id="banner"><h2 id="bannerTitle">You win!</h2><p id="bannerText"></p><button id="again">▶ Play next level</button></div>
+</div>
+<div id="msg">Grab the 💎 gems, dodge the purple blobs, reach the green ⚑ flag!</div>
+<p id="controls">🟠 You &nbsp;•&nbsp; 💎 Gem +50 &nbsp;•&nbsp; 🟣 Blob = lose a life &nbsp;•&nbsp; ⚑ Goal &nbsp; <button id="hint" style="padding:4px 14px">💡 Hint (−20)</button></p>
+<div id="pad">
+  <span class="blank"></span><button data-dir="up" aria-label="Move up">▲</button><span class="blank"></span>
+  <button data-dir="left" aria-label="Move left">◀</button><button data-dir="down" aria-label="Move down">▼</button><button data-dir="right" aria-label="Move right">▶</button>
+</div>
+<p id="controls">⌨ Move: Arrow keys or WASD &nbsp;•&nbsp; 📱 Tap the arrows &nbsp;•&nbsp; R = new maze</p>
+<script>
+"use strict";
+const cv=document.getElementById("game"),ctx=cv.getContext("2d");
+const $=id=>document.getElementById(id);
+let level=1,score=0,lives=3,seconds=0,playing=true,timer=null;
+let cols,rows,cell,walls,player,goal,gems,enemies,got,trail=[];
+
+// Seeded RNG so every level is a fresh but fair, reproducible maze.
+function rng(seed){let s=seed>>>0;return()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296;};}
+
+// Recursive-backtracker maze: walls[cy][cx] = {n,e,s,w} booleans.
+function buildMaze(c,r,rand){
+  const w=[];for(let y=0;y<r;y++){w.push([]);for(let x=0;x<c;x++)w[y].push({n:1,e:1,s:1,w:1,seen:0});}
+  const stack=[[0,0]];w[0][0].seen=1;
+  const dirs=[[0,-1,"n","s"],[1,0,"e","w"],[0,1,"s","n"],[-1,0,"w","e"]];
+  while(stack.length){
+    const[x,y]=stack[stack.length-1];
+    const opts=dirs.filter(([dx,dy])=>{const nx=x+dx,ny=y+dy;return nx>=0&&ny>=0&&nx<c&&ny<r&&!w[ny][nx].seen;});
+    if(!opts.length){stack.pop();continue;}
+    const[dx,dy,a,b]=opts[Math.floor(rand()*opts.length)];
+    w[y][x][a]=0;w[y+dy][x+dx][b]=0;w[y+dy][x+dx].seen=1;stack.push([x+dx,y+dy]);
+  }
+  // Knock out a few extra walls so there are loops to escape blobs through.
+  for(let i=0;i<c*r/9;i++){const x=1+Math.floor(rand()*(c-2)),y=1+Math.floor(rand()*(r-2));
+    if(rand()<.5){w[y][x].e=0;w[y][x+1].w=0;}else{w[y][x].s=0;w[y+1][x].n=0;}}
+  return w;
+}
+
+function newLevel(){
+  cols=Math.min(13+level*2,25);rows=Math.min(9+level,15);
+  if(cols%2===0)cols++; if(rows%2===0)rows++;
+  cell=Math.min(cv.width/cols,cv.height/rows);
+  const rand=rng(12345+level*777);
+  walls=buildMaze(cols,rows,rand);
+  player={x:0,y:0};goal={x:cols-1,y:rows-1};got=0;seconds=0;playing=true;trail=[{x:0,y:0}];
+  gems=[];const gemCount=4+level;
+  while(gems.length<gemCount){const x=Math.floor(rand()*cols),y=Math.floor(rand()*rows);
+    if((x||y)&&!(x===goal.x&&y===goal.y)&&!gems.some(g=>g.x===x&&g.y===y))gems.push({x,y,taken:false});}
+  enemies=[];const blobCount=Math.min(1+level,6);
+  while(enemies.length<blobCount){const x=Math.floor(rand()*cols),y=Math.floor(rand()*rows);
+    if(x+y>6&&!(x===goal.x&&y===goal.y))enemies.push({x,y,dir:0,tick:0});}
+  $("banner").style.display="none";
+  $("msg").textContent="Level "+level+": grab the 💎 gems, dodge the purple blobs, reach the green ⚑ flag!";
+  clearInterval(timer);timer=setInterval(()=>{if(playing){seconds++;$("time").textContent=seconds;}},1000);
+  syncHud();draw();
+}
+function syncHud(){$("score").textContent=score;$("level").textContent=level;$("lives").textContent=lives;
+  $("gems").textContent=got+"/"+gems.length;$("time").textContent=seconds;}
+
+function center(x,y){return[(x+.5)*cell+(cv.width-cols*cell)/2,(y+.5)*cell+(cv.height-rows*cell)/2];}
+
+function draw(){
+  ctx.fillStyle="#fffdf0";ctx.fillRect(0,0,cv.width,cv.height);
+  const ox=(cv.width-cols*cell)/2,oy=(cv.height-rows*cell)/2;
+  // Chequered sunny floor so the path reads instantly.
+  for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+    ctx.fillStyle=(x+y)%2?"#fef3c7":"#ffffff";ctx.fillRect(ox+x*cell,oy+y*cell,cell,cell);}
+  // Start pad + breadcrumb trail of where you have walked.
+  ctx.fillStyle="#fed7aa";ctx.fillRect(ox+3,oy+3,cell-6,cell-6);
+  ctx.fillStyle="#7c2d12";ctx.font="bold "+Math.max(11,cell*.26)+"px Verdana";ctx.textAlign="center";
+  ctx.fillText("START",ox+cell/2,oy+cell*.92);
+  ctx.fillStyle="rgba(249,115,22,.45)";
+  for(const t of trail){const[tx,ty]=center(t.x,t.y);ctx.beginPath();ctx.arc(tx,ty,cell*.13,0,7);ctx.fill();}
+  // Goal pad + big green flag.
+  ctx.fillStyle="#bbf7d0";ctx.fillRect(ox+goal.x*cell+3,oy+goal.y*cell+3,cell-6,cell-6);
+  let[gx,gy]=center(goal.x,goal.y);
+  ctx.strokeStyle="#14532d";ctx.lineWidth=Math.max(4,cell/9);
+  ctx.beginPath();ctx.moveTo(gx-cell*.18,gy+cell*.34);ctx.lineTo(gx-cell*.18,gy-cell*.38);ctx.stroke();
+  ctx.fillStyle="#16a34a";ctx.beginPath();ctx.moveTo(gx-cell*.18,gy-cell*.38);
+  ctx.lineTo(gx+cell*.36,gy-cell*.2);ctx.lineTo(gx-cell*.18,gy-cell*.02);ctx.closePath();ctx.fill();
+  // Gems: big cyan diamonds with a white sparkle.
+  for(const g of gems){if(g.taken)continue;const[x,y]=center(g.x,g.y),r=cell*.3;
+    ctx.fillStyle="#06b6d4";ctx.strokeStyle="#164e63";ctx.lineWidth=3;
+    ctx.beginPath();ctx.moveTo(x,y-r);ctx.lineTo(x+r,y);ctx.lineTo(x,y+r);ctx.lineTo(x-r,y);ctx.closePath();ctx.fill();ctx.stroke();
+    ctx.fillStyle="#ffffff";ctx.beginPath();ctx.arc(x-r*.3,y-r*.3,r*.22,0,7);ctx.fill();}
+  // Purple blobs with angry eyes.
+  for(const e of enemies){const[x,y]=center(e.x,e.y),r=cell*.36;
+    ctx.fillStyle="#a855f7";ctx.strokeStyle="#581c87";ctx.lineWidth=3;
+    ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();ctx.stroke();
+    ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(x-r*.35,y-r*.15,r*.24,0,7);ctx.arc(x+r*.35,y-r*.15,r*.24,0,7);ctx.fill();
+    ctx.fillStyle="#14213d";ctx.beginPath();ctx.arc(x-r*.35,y-r*.1,r*.11,0,7);ctx.arc(x+r*.35,y-r*.1,r*.11,0,7);ctx.fill();
+    ctx.strokeStyle="#581c87";ctx.lineWidth=3;ctx.beginPath();ctx.arc(x,y+r*.45,r*.35,Math.PI*1.15,Math.PI*1.85);ctx.stroke();}
+  // Thick navy walls on top of everything except the player.
+  ctx.strokeStyle="#14213d";ctx.lineCap="round";ctx.lineWidth=Math.max(6,cell/6);
+  ctx.beginPath();
+  for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){const w=walls[y][x],px=ox+x*cell,py=oy+y*cell;
+    if(w.n){ctx.moveTo(px,py);ctx.lineTo(px+cell,py);}
+    if(w.w){ctx.moveTo(px,py);ctx.lineTo(px,py+cell);}
+    if(y===rows-1&&w.s){ctx.moveTo(px,py+cell);ctx.lineTo(px+cell,py+cell);}
+    if(x===cols-1&&w.e){ctx.moveTo(px+cell,py);ctx.lineTo(px+cell,py+cell);}}
+  ctx.stroke();
+  // Hint route dots (only while a hint is showing).
+  ctx.fillStyle="#16a34a";
+  for(const h of hintPath){const[hx,hy]=center(h.x,h.y);ctx.beginPath();ctx.arc(hx,hy,cell*.16,0,7);ctx.fill();}
+  // Player: big orange hero with a smiling face, impossible to miss.
+  const[px,py]=center(player.x,player.y),r=cell*.38;
+  ctx.fillStyle="#f97316";ctx.strokeStyle="#7c2d12";ctx.lineWidth=4;
+  ctx.beginPath();ctx.arc(px,py,r,0,7);ctx.fill();ctx.stroke();
+  ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(px-r*.35,py-r*.18,r*.26,0,7);ctx.arc(px+r*.35,py-r*.18,r*.26,0,7);ctx.fill();
+  ctx.fillStyle="#14213d";ctx.beginPath();ctx.arc(px-r*.35,py-r*.12,r*.12,0,7);ctx.arc(px+r*.35,py-r*.12,r*.12,0,7);ctx.fill();
+  ctx.strokeStyle="#7c2d12";ctx.lineWidth=3;ctx.beginPath();ctx.arc(px,py+r*.18,r*.42,Math.PI*.15,Math.PI*.85);ctx.stroke();
+  ctx.fillStyle="#fde68a";ctx.beginPath();ctx.arc(px,py-r*.95,r*.3,0,7);ctx.fill();ctx.stroke();
+}
+
+const DIRS={up:[0,-1,"n"],down:[0,1,"s"],left:[-1,0,"w"],right:[1,0,"e"]};
+function move(name){
+  if(!playing)return;
+  const[dx,dy,side]=DIRS[name];
+  if(walls[player.y][player.x][side]){beep(140,.06,"square");return;}
+  player.x+=dx;player.y+=dy;trail.push({x:player.x,y:player.y});if(trail.length>300)trail.shift();beep(520,.05,"sine");
+  for(const g of gems)if(!g.taken&&g.x===player.x&&g.y===player.y){g.taken=true;got++;score+=50;
+    $("msg").textContent="💎 Gem! +50 points ("+got+"/"+gems.length+")";beep(990,.12,"triangle");}
+  stepEnemies();checkHit();syncHud();draw();
+  if(playing&&player.x===goal.x&&player.y===goal.y)winLevel();
+}
+function stepEnemies(){
+  const names=["up","right","down","left"];
+  for(const e of enemies){
+    // Mostly chase the player, sometimes wander: fair but lively.
+    let options=names.filter(n=>!walls[e.y][e.x][DIRS[n][2]]);
+    if(!options.length)continue;
+    options.sort((a,b)=>{const da=Math.abs(e.x+DIRS[a][0]-player.x)+Math.abs(e.y+DIRS[a][1]-player.y);
+      const db=Math.abs(e.x+DIRS[b][0]-player.x)+Math.abs(e.y+DIRS[b][1]-player.y);return da-db;});
+    const pick=(e.tick++%3===2)?options[Math.floor(Math.random()*options.length)]:options[0];
+    e.x+=DIRS[pick][0];e.y+=DIRS[pick][1];
+  }
+}
+function checkHit(){
+  if(enemies.some(e=>e.x===player.x&&e.y===player.y)){
+    lives--;beep(110,.3,"sawtooth");syncHud();
+    if(lives<=0){playing=false;showBanner("💜 The blobs got you!","Final score: "+score+" — tap to try again from level 1.","↻ Play again");level=0;score=0;lives=3;}
+    else{$("msg").textContent="💜 Ouch! A blob caught you — back to the start. Lives left: "+lives;player={x:0,y:0};trail=[{x:0,y:0}];}
+  }
+}
+function winLevel(){
+  playing=false;const bonus=Math.max(100,600-seconds*5)+got*25;score+=bonus;syncHud();fanfare();
+  showBanner("🏆 Level "+level+" complete!","Score "+score+" (+"+bonus+" bonus) • Gems "+got+"/"+gems.length+" • Time "+seconds+"s","▶ Play level "+(level+1));
+}
+function showBanner(t,p,b){$("bannerTitle").textContent=t;$("bannerText").textContent=p;$("again").textContent=b;$("banner").style.display="flex";draw();}
+$("again").addEventListener("click",()=>{level++;newLevel();});
+// Hint: BFS from player to goal, flash the route as green dots for 1.6s.
+let hintPath=[];
+$("hint").addEventListener("click",()=>{
+  if(!playing)return;score=Math.max(0,score-20);
+  const key=(x,y)=>y*cols+x,prev=new Map([[key(player.x,player.y),null]]),q=[[player.x,player.y]];
+  while(q.length){const[x,y]=q.shift();if(x===goal.x&&y===goal.y)break;
+    for(const n in DIRS){if(walls[y][x][DIRS[n][2]])continue;const nx=x+DIRS[n][0],ny=y+DIRS[n][1];
+      if(!prev.has(key(nx,ny))){prev.set(key(nx,ny),[x,y]);q.push([nx,ny]);}}}
+  hintPath=[];let cur=[goal.x,goal.y];
+  while(cur){hintPath.push({x:cur[0],y:cur[1]});cur=prev.get(key(cur[0],cur[1]));}
+  $("msg").textContent="💡 Follow the green dots to the flag! (−20 points)";syncHud();draw();
+  setTimeout(()=>{hintPath=[];draw();},1600);
+});
+document.querySelectorAll("#pad button").forEach(b=>b.addEventListener("click",()=>move(b.dataset.dir)));
+addEventListener("keydown",e=>{
+  const k=e.key.toLowerCase();
+  const map={arrowup:"up",w:"up",arrowdown:"down",s:"down",arrowleft:"left",a:"left",arrowright:"right",d:"right"};
+  if(map[k]){e.preventDefault();move(map[k]);}
+  else if(k==="r"&&playing){player={x:0,y:0};trail=[{x:0,y:0}];$("msg").textContent="↻ Back to the start — you can do it!";draw();}
+  else if((k==="enter"||k===" ")&&!playing){level++;newLevel();}
+});
+
+// Swipe on the maze itself (touch screens).
+let touchAt=null;
+cv.addEventListener("touchstart",e=>{touchAt=[e.touches[0].clientX,e.touches[0].clientY];},{passive:true});
+cv.addEventListener("touchend",e=>{if(!touchAt)return;
+  const dx=e.changedTouches[0].clientX-touchAt[0],dy=e.changedTouches[0].clientY-touchAt[1];touchAt=null;
+  if(Math.max(Math.abs(dx),Math.abs(dy))<24)return;
+  move(Math.abs(dx)>Math.abs(dy)?(dx>0?"right":"left"):(dy>0?"down":"up"));},{passive:true});
+
+// Tiny WebAudio bleeps, created on first input so browsers allow them.
+let audio=null;
+function beep(freq,dur,type){try{audio=audio||new(window.AudioContext||window.webkitAudioContext)();
+  const o=audio.createOscillator(),g=audio.createGain();o.type=type;o.frequency.value=freq;
+  g.gain.setValueAtTime(.12,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+dur);
+  o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+dur);}catch(e){}}
+function fanfare(){[523,659,784,1047].forEach((f,i)=>setTimeout(()=>beep(f,.18,"triangle"),i*120));}
+
+newLevel();
+</script>
+</body>
+</html>
