@@ -13,9 +13,10 @@ button that flashes the route to the flag for −20 points.
 
 ## Play
 
-Open `game.html` in any browser — it is one self-contained file with zero
-external references. Move with **arrow keys / WASD**, the on-screen arrow
-pad, or **swipe** on the maze. `R` returns to the start.
+Open `game/index.html` in any browser — it is one self-contained file with
+zero external references. Move with **arrow keys / WASD**, the on-screen
+arrow pad, or **swipe** on the maze. `R` returns to the start. Optional
+URL params pick a starting point: `?level=3&seed=42&hint=1`.
 
 ## Run it (make.fun entrypoint)
 
@@ -23,9 +24,12 @@ pad, or **swipe** on the maze. `R` returns to the start.
 MAKEFUN_OUTPUT_DIR=/output node main.ts
 ```
 
-`main.ts` (Node 22+, no dependencies, no arguments) writes the game to
-`index.html` in `MAKEFUN_OUTPUT_DIR` (default `/output`), deterministically
-and byte-identically on every run.
+`main.ts` (Node 22+, no dependencies, no arguments) copies `game/` and
+`screenshots/` into `MAKEFUN_OUTPUT_DIR` (default `/output`) and writes
+`dossier.json` there via `buildDossier` from `vendor/makefun-game.ts`
+(the make.fun kit library, unchanged), deterministically and
+byte-identically on every run. `screenshots/` holds three PNG captures of
+the game running; the first by name is the cover.
 
 ---
 
